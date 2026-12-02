@@ -130,8 +130,24 @@
   .note-btn { background: none; border: 0; color: var(--glove); padding: 6px 0 0; min-height: 36px; font-size: .95rem; }
   .item textarea { margin-top: 6px; padding: 8px 10px; min-height: 64px; font-size: 1rem; }
   .empty { padding: 24px 0; color: var(--muted); }
-  .item.flash { animation: flash 1.6s ease-out; }
+  .item.flash, .orow.flash { animation: flash 1.6s ease-out; }
   @keyframes flash { 0%, 40% { background: var(--warn-soft); } 100% { background: transparent; } }
+
+  /* Other dental supplies */
+  .o-body { padding: 14px; }
+  .o-body .q { font-weight: 700; margin-bottom: 10px; }
+  .yn { display: flex; gap: 10px; }
+  .yn .toggle { flex: 1; min-height: 50px; font-weight: 700; }
+  .o-help { margin: 14px 0 0; }
+  .orow { border: 1.5px solid var(--line); border-radius: 10px; padding: 10px 12px 12px; margin-top: 12px; }
+  .o-head { display: flex; justify-content: space-between; align-items: center; font-weight: 700; }
+  .o-f { display: block; margin: 8px 0 0; font-weight: 700; }
+  .o-f > span { display: block; margin-bottom: 4px; }
+  .o-f em { font-style: normal; font-weight: 400; color: var(--muted); }
+  .o-f input { padding: 10px 12px; min-height: 48px; }
+  .orow .fields { margin-top: 12px; }
+  .orow textarea { margin-top: 6px; padding: 8px 10px; min-height: 64px; font-size: 1rem; }
+  .o-add { margin-top: 12px; }
 
   /* Bottom bar */
   .foot { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; background: var(--surface); border-top: 1.5px solid var(--line);
@@ -222,6 +238,7 @@
     <div id="rStats"></div>
     <div id="rCats"></div>
     <div id="rFlags"></div>
+    <div id="rOther"></div>
     <p class="gate" id="rGate"></p>
     <p class="err" id="rErr" role="alert"></p>
     <button class="primary" id="submitBtn">Submit count</button>
@@ -261,10 +278,13 @@
   ];
   const FRACTION = { q: 0.25, h: 0.5, t: 0.75 };
   const CAT = 'cat:';
+  const OTHER = 'x:';            // other dental supplies: "x:<id>" per row
+  const OTHER_ANS = 'x:has';     // the Yes / No answer
+  const OTHER_TITLE = 'Other dental supplies';
   const SAVE_DELAY = 3000;
   const $ = id => document.getElementById(id);
   const S = {
-    sites: [], settings: {}, site: null, pin: '', items: [], byKey: {}, classes: [], chips: {},
+    sites: [], settings: {}, site: null, pin: '', items: [], byKey: {}, classes: [], chips: {}, noMap: {},
     data: {}, dirty: {}, shown: {}, inflight: false, timer: null, retry: 0, locked: false
   };
 
@@ -283,7 +303,9 @@
     return m === 'NETWORK' ? '' : m.replace(/^(Error: )?(PIN|NOT_FOUND|SUBMITTED): /, '');
   };
   const norm = s => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const normNo = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   const siteText = s => s.label || (s.siteName ? s.type + ' ' + s.siteName : s.type);
+  const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
 
   function run(fn, args, ok, fail) {
     fetch(API_URL, {
@@ -329,11 +351,36 @@
     return out;
   }
 
-  function youEntered(it) {
-    const e = S.data[it.k] || {};
+  function enteredText(e) {
     const parts = FIELDS.filter(F => e[F.f] != null).map(F => e[F.f] + ' ' + F.unit(e[F.f]));
     return parts.length ? parts.join(', ') : 'Nothing entered';
   }
+  const youEntered = it => enteredText(S.data[it.k] || {});
+
+  // ---------- other dental supplies rules ----------
+  const isOtherRow = k => k.indexOf(OTHER) === 0 && k !== OTHER_ANS;
+  const otherAns = () => (S.data[OTHER_ANS] || {}).v || '';
+  const rowBlank = e => !e || !(e.no || e.d || e.c || e.b || e.n || hasCount(e));
+  /** Rows in the order added. all = include rows with nothing typed yet. */
+  function otherRows(all) {
+    return Object.keys(S.data).filter(isOtherRow).map(k => ({ k, e: S.data[k] }))
+      .filter(x => all || !rowBlank(x.e))
+      .sort((a, b) => (a.e.o || 0) - (b.e.o || 0));
+  }
+  const mainMatch = e => { const n = normNo(e.no); return n && n !== '0' ? S.noMap[n] || null : null; };
+  /** must = has to be fixed; warn = fix or confirm. */
+  function otherIssues(e) {
+    const must = [], warn = [];
+    if (!String(e.d || '').trim()) must.push('Add a description.');
+    if (!e.c) must.push('Pick a category.');
+    else if (e.c === 'Other' && !String(e.cx || '').trim()) must.push('Type the category.');
+    if (!hasCount(e)) must.push('Enter how many you have.');
+    const m = mainMatch(e);
+    if (m) warn.push(`Item # ${e.no} is already on the list above (${m.d}). Please count it there instead.`);
+    return { must, warn };
+  }
+  const otherDone = () => otherAns() === 'N' || (otherAns() === 'Y' && otherRows(false).length > 0);
+  const otherOpen = r => { const is = otherIssues(r.e); return is.must.length > 0 || (is.warn.length > 0 && !r.e.ok); };
 
   // ---------- 1. pick ----------
   run('getSetup', [], res => {
@@ -420,10 +467,12 @@
 
   // ---------- 2. confirm ----------
   function loadSite(res) {
-    S.site = res.site; S.items = res.items; S.byKey = {}; S.classes = []; S.shown = {};
+    S.site = res.site; S.items = res.items; S.byKey = {}; S.classes = []; S.shown = {}; S.noMap = {};
     S.items.forEach(it => {
       S.byKey[it.k] = it;
       if (!S.classes.includes(it.c)) S.classes.push(it.c);
+      const n = normNo(it.no);
+      if (n && n !== '0' && !S.noMap[n]) S.noMap[n] = it;
     });
     buildChips();
     S.data = res.draft.data || {}; S.dirty = {};
@@ -434,7 +483,7 @@
     let pending = 0;
     if (local && local.dirty && !S.locked) {
       Object.keys(local.dirty).forEach(k => {
-        if (!S.byKey[k] && k.indexOf(CAT) !== 0) return;
+        if (!S.byKey[k] && k.indexOf(CAT) !== 0 && k.indexOf(OTHER) !== 0) return;
         if (local.data[k]) S.data[k] = local.data[k]; else delete S.data[k];
         S.dirty[k] = true; pending++;
       });
@@ -504,8 +553,13 @@
           <span class="right"><span class="tally"></span><span class="check" aria-label="Done" hidden>✓</span></span></button>
         <div class="body">${items.map(itemHtml).join('')}<div class="sec-foot"></div></div>
       </div>`;
-    }).join('');
+    }).join('') + `<div class="sec other-sec" id="otherSec">
+        <button aria-expanded="false"><span>${OTHER_TITLE}</span>
+          <span class="right"><span class="tally"></span><span class="check" aria-label="Done" hidden>✓</span></span></button>
+        <div class="body"><div class="o-body" id="otherBody"></div></div>
+      </div>`;
     document.querySelectorAll('.item').forEach(row => refreshItem(row, true));
+    renderOther();
     refreshAll();
   }
 
@@ -546,7 +600,7 @@
   }
 
   function refreshAll() {
-    document.querySelectorAll('.sec').forEach(sec => {
+    document.querySelectorAll('.sec:not(.other-sec)').forEach(sec => {
       const cls = sec.dataset.c;
       const items = S.items.filter(it => it.c === cls);
       const n = items.filter(it => hasEntry(S.data[it.k])).length;
@@ -564,6 +618,7 @@
       }
       foot.hidden = !foot.innerHTML;
     });
+    refreshOtherHead();
     const entered = S.items.filter(it => hasEntry(S.data[it.k])).length;
     $('prog').innerHTML = '<strong>' + entered + '</strong> of ' + S.items.length + ' items entered';
   }
@@ -628,13 +683,149 @@
     if (row && ev.target.dataset.f && ev.target.dataset.f !== 'n') refreshItem(row, true);
   });
 
+  // ---------- 3b. other dental supplies ----------
+  function categoryOptions(sel) {
+    const opts = S.classes.filter(c => c !== 'Other').concat('Other');
+    return '<option value="">Choose a category</option>' +
+      opts.map(c => `<option value="${esc(c)}"${sel === c ? ' selected' : ''}>${esc(c)}</option>`).join('');
+  }
+
+  function orowHtml(k, e, i) {
+    const counts = FIELDS.map(F => `
+      <label class="f"><span>${F.label}</span>
+        <input data-of="${F.f}" inputmode="numeric" pattern="[0-9]*" autocomplete="off" value="${e[F.f] != null ? e[F.f] : ''}"></label>`).join('');
+    return `<div class="orow" data-k="${esc(k)}">
+      <div class="o-head"><span>Item ${i + 1}</span><button class="link" type="button" data-x="remove">Remove</button></div>
+      <label class="o-f"><span>Item # <em>(if you have it)</em></span>
+        <input data-of="no" maxlength="40" autocomplete="off" value="${esc(e.no || '')}"></label>
+      <label class="o-f"><span>Description</span>
+        <input data-of="d" maxlength="200" autocomplete="off" value="${esc(e.d || '')}"></label>
+      <label class="o-f"><span>Category</span><select data-of="c">${categoryOptions(e.c || '')}</select></label>
+      <label class="o-f" data-cx${e.c === 'Other' ? '' : ' hidden'}><span>Type the category</span>
+        <input data-of="cx" maxlength="80" autocomplete="off" value="${esc(e.cx || '')}"></label>
+      <label class="o-f"><span>Brand</span>
+        <input data-of="b" maxlength="80" autocomplete="off" value="${esc(e.b || '')}"></label>
+      <div class="fields">${counts}</div>
+      <div class="warn-msg" hidden></div>
+      <button class="note-btn" type="button"${e.n ? ' hidden' : ''}>Add a note</button>
+      <textarea data-of="n" rows="2" placeholder="Note for the reviewer" maxlength="500"${e.n ? '' : ' hidden'}>${esc(e.n || '')}</textarea>
+    </div>`;
+  }
+
+  function renderOther() {
+    const body = $('otherBody');
+    if (!body) return;
+    const a = otherAns();
+    if (a === 'Y' && !otherRows(true).length) newOtherRow();   // start them with one empty row
+    const rows = otherRows(true);
+    body.innerHTML = `
+      <div class="q">Do you have any other dental supplies not listed above?</div>
+      <div class="yn">
+        <button class="toggle" type="button" data-x="yes" aria-pressed="${a === 'Y'}">Yes</button>
+        <button class="toggle" type="button" data-x="no" aria-pressed="${a === 'N'}">No</button>
+      </div>
+      ${a === 'Y' ? `<p class="lede o-help">Add each item and how many you have.</p>
+        ${rows.map((r, i) => orowHtml(r.k, r.e, i)).join('')}
+        <button class="none-btn o-add" type="button" data-x="add">+ Add another item</button>` : ''}`;
+    body.querySelectorAll('.orow').forEach(r => refreshOrow(r, true));
+    refreshOtherHead();
+  }
+
+  function refreshOrow(row, reveal) {
+    row.querySelectorAll('.f input').forEach(inp => inp.classList.toggle('has', inp.value !== ''));
+    const e = S.data[row.dataset.k] || {};
+    const w = otherIssues(e).warn;
+    const box = row.querySelector('.warn-msg');
+    if (!w.length) { box.hidden = true; return; }
+    if (reveal) { box.innerHTML = w.map(t => `<p>${esc(t)}</p>`).join(''); box.hidden = false; }
+  }
+
+  function refreshOtherHead() {
+    const sec = $('otherSec');
+    if (!sec) return;
+    const a = otherAns();
+    const n = otherRows(false).length;
+    sec.querySelector('.tally').textContent = a === 'N' ? 'None' : a === 'Y' ? plural(n, 'item', 'items') : 'Not answered';
+    const done = otherDone();
+    sec.querySelector('.check').hidden = !done;
+    sec.classList.toggle('done', done);
+  }
+
+  function newOtherRow() {
+    const k = OTHER + Math.random().toString(36).slice(2, 10).padEnd(8, '0');
+    S.data[k] = { o: Date.now() };                      // saved once something is typed
+    return k;
+  }
+
+  function setOtherAnswer(v) {
+    const filled = otherRows(false).length;
+    if (v === 'N' && filled && !confirm('Remove the ' + plural(filled, 'item', 'items') + ' you added?')) return false;
+    if (v === 'N') otherRows(true).forEach(r => { delete S.data[r.k]; S.dirty[r.k] = true; });
+    S.data[OTHER_ANS] = { v: v };
+    S.dirty[OTHER_ANS] = true;
+    changed();
+    renderOther();
+    return true;
+  }
+
+  $('list').addEventListener('click', ev => {
+    const b = ev.target.closest('[data-x]');
+    if (!b || S.locked) return;
+    const x = b.dataset.x;
+    if (x === 'yes' || x === 'no') { setOtherAnswer(x === 'yes' ? 'Y' : 'N'); return; }
+    if (x === 'add') {
+      const k = newOtherRow();
+      renderOther();
+      const row = document.querySelector(`.orow[data-k="${CSS.escape(k)}"]`);
+      if (row) { row.scrollIntoView({ block: 'center' }); row.querySelector('input').focus({ preventScroll: true }); }
+      return;
+    }
+    if (x === 'remove') {
+      const k = b.closest('.orow').dataset.k;
+      if (!rowBlank(S.data[k]) && !confirm('Remove this item?')) return;
+      delete S.data[k]; S.dirty[k] = true;
+      changed();
+      renderOther();
+    }
+  });
+
+  function onOtherEdit(el) {
+    const f = el.dataset.of;
+    if (!f || S.locked) return;
+    const row = el.closest('.orow');
+    const k = row.dataset.k;
+    const isNum = FIELDS.some(F => F.f === f);
+    if (isNum) {
+      const clean = el.value.replace(/\D/g, '').slice(0, 5);
+      if (clean !== el.value) el.value = clean;
+    }
+    const e = Object.assign({ o: Date.now() }, S.data[k] || {});
+    const v = el.value;
+    if (v === '' || (!isNum && !v.trim())) delete e[f];
+    else e[f] = isNum ? Number(v) : v;
+    if (f === 'no') delete e.ok;                        // a changed item # needs a fresh confirmation
+    S.data[k] = e;
+    S.dirty[k] = true;
+    if (f === 'c') row.querySelector('[data-cx]').hidden = v !== 'Other';
+    refreshOrow(row, false);
+    refreshOtherHead();
+    changed();
+  }
+  $('list').addEventListener('input', ev => { if (ev.target.dataset.of) onOtherEdit(ev.target); });
+  $('list').addEventListener('change', ev => {
+    const el = ev.target;
+    if (!el.dataset.of) return;
+    if (el.tagName === 'SELECT') onOtherEdit(el);
+    refreshOrow(el.closest('.orow'), true);             // show the "already on the list" note once they leave the box
+  });
+
   // search + "not entered" filter
   function applyFilter() {
     const q = norm($('search').value);
     const qDigits = q.replace(/\D/g, '');
     const blankOnly = $('onlyBlank').getAttribute('aria-pressed') === 'true';
     let any = false;
-    document.querySelectorAll('.sec').forEach(sec => {
+    document.querySelectorAll('.sec:not(.other-sec)').forEach(sec => {
       let shown = 0;
       sec.querySelectorAll('.item').forEach(row => {
         const it = S.byKey[row.dataset.k];
@@ -646,6 +837,7 @@
       sec.hidden = !shown; if (shown) any = true;
       if ((q || blankOnly) && shown) { sec.classList.add('open'); sec.firstElementChild.setAttribute('aria-expanded', 'true'); }
     });
+    if ($('otherSec')) $('otherSec').hidden = !!(q || blankOnly);
     $('noMatch').hidden = any;
   }
   $('search').addEventListener('input', applyFilter);
@@ -725,15 +917,56 @@
             <label class="confirm"><input type="checkbox" data-r="ok"${ok ? ' checked' : ''}> I counted this correctly</label></div>
         </div>`;
       }).join('')}` : '';
+
+    renderReviewOther();
     updateGate();
+  }
+
+  function renderReviewOther() {
+    const a = otherAns();
+    const rows = otherRows(false);
+    let h = `<h2>${OTHER_TITLE}</h2>`;
+    if (!a) {
+      h += `<div class="rv flag"><div class="t">Do you have any other dental supplies not listed above?</div>
+        <div class="acts"><button class="quiet" data-r="other-go">Answer this</button>
+        <button class="quiet" data-r="other-no">No, none</button></div></div>`;
+    } else if (a === 'N') {
+      h += `<div class="stat">None.</div>`;
+    } else if (!rows.length) {
+      h += `<div class="rv flag"><div class="t">You answered Yes but haven't added any items.</div>
+        <div class="acts"><button class="quiet" data-r="other-go">Add items</button>
+        <button class="quiet" data-r="other-no">Change to No</button></div></div>`;
+    } else {
+      h += `<div class="stat"><strong>${rows.length}</strong> other ${rows.length === 1 ? 'item' : 'items'} added.</div>`;
+      const cards = rows.map(r => {
+        const is = otherIssues(r.e);
+        if (!is.must.length && !is.warn.length) return '';
+        const canOk = !is.must.length;
+        const ok = canOk && !!r.e.ok;
+        return `<div class="rv flag${ok ? ' cleared' : ''}" data-k="${esc(r.k)}">
+          <div class="t">${esc(r.e.d || (r.e.no ? 'Item # ' + r.e.no : 'Item with no description'))}</div>
+          <div class="you">You entered: <strong>${esc(enteredText(r.e))}</strong></div>
+          <div class="warn-msg">${is.must.concat(is.warn).map(t => `<p>${esc(t)}</p>`).join('')}</div>
+          <div class="acts"><button class="quiet" data-r="other-fix">Fix it</button>
+            ${canOk ? `<label class="confirm"><input type="checkbox" data-r="ok"${ok ? ' checked' : ''}> This is a different item</label>` : ''}</div>
+        </div>`;
+      }).join('');
+      if (cards) h += `<p class="lede">Finish these before you submit.</p>${cards}`;
+    }
+    $('rOther').innerHTML = h;
   }
 
   function updateGate() {
     const openCats = S.classes.filter(c => !sectionDone(c)).length;
     const unconfirmed = S.items.filter(it => warnings(it, true).length && !(S.data[it.k] && S.data[it.k].ok)).length;
+    const a = otherAns();
+    const otherLeft = a === 'Y' ? otherRows(false).filter(otherOpen).length : 0;
     const left = [];
     if (openCats) left.push(openCats + (openCats === 1 ? ' section' : ' sections') + ' to count or confirm as none');
     if (unconfirmed) left.push(unconfirmed + (unconfirmed === 1 ? ' item' : ' items') + ' to fix or confirm');
+    if (!a) left.push('answer the other dental supplies question');
+    else if (a === 'Y' && !otherRows(false).length) left.push('add your other items or change your answer to No');
+    if (otherLeft) left.push(plural(otherLeft, 'other item', 'other items') + ' to finish');
     $('rGate').textContent = left.length ? 'Before you submit: ' + left.join(' and ') + '.' : 'Everything is checked. Ready to submit.';
     $('rGate').classList.toggle('ready', !left.length);
     $('submitBtn').disabled = left.length > 0;
@@ -744,9 +977,13 @@
     const b = ev.target.closest('button[data-r]');
     if (!b) return;
     const card = b.closest('.rv');
-    if (b.dataset.r === 'none') { setNone(card.dataset.c, true); renderReview(); return; }
-    if (b.dataset.r === 'goto') { goTo(document.querySelector(`.sec[data-c="${CSS.escape(card.dataset.c)}"]`)); return; }
-    if (b.dataset.r === 'fix') { goTo(document.querySelector(`.item[data-k="${CSS.escape(card.dataset.k)}"]`)); }
+    const r = b.dataset.r;
+    if (r === 'other-no') { if (setOtherAnswer('N')) renderReview(); return; }
+    if (r === 'other-go') { goTo($('otherSec')); return; }
+    if (r === 'other-fix') { goTo(document.querySelector(`.orow[data-k="${CSS.escape(card.dataset.k)}"]`)); return; }
+    if (r === 'none') { setNone(card.dataset.c, true); renderReview(); return; }
+    if (r === 'goto') { goTo(document.querySelector(`.sec[data-c="${CSS.escape(card.dataset.c)}"]`)); return; }
+    if (r === 'fix') { goTo(document.querySelector(`.item[data-k="${CSS.escape(card.dataset.k)}"]`)); }
   });
   $('review').addEventListener('change', ev => {
     if (ev.target.dataset.r !== 'ok') return;
@@ -761,6 +998,7 @@
   });
 
   function goTo(el) {
+    if (!el) return;
     applyFilterReset();
     show('count');
     const sec = el.classList.contains('sec') ? el : el.closest('.sec');
@@ -768,7 +1006,7 @@
     refreshAll();
     requestAnimationFrame(() => {
       el.scrollIntoView({ block: 'center' });
-      if (el.classList.contains('item')) {
+      if (el.classList.contains('item') || el.classList.contains('orow')) {
         el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
         const inp = el.querySelector('input'); if (inp) inp.focus({ preventScroll: true });
       }
@@ -801,7 +1039,8 @@
     $('doneText').textContent = st.ThankYouMessage || '';
     $('doneMeta').textContent = res
       ? 'Submitted ' + res.submitted + ' for ' + S.site.person + ', ' + S.site.state + ', ' + siteText(S.site) + '. ' +
-        res.entered + ' of ' + res.total + ' items entered.'
+        res.entered + ' of ' + res.total + ' items entered' +
+        (res.other ? ', plus ' + plural(res.other, 'other item', 'other items') : '') + '.'
       : 'This count for ' + S.site.person + ', ' + siteText(S.site) + ' has been submitted.';
     const contacts = [1, 2].map(n => ({ name: st['Contact' + n + 'Name'], info: st['Contact' + n + 'Info'] }))
       .filter(c => c.name);
